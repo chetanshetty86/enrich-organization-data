@@ -15,6 +15,7 @@ from typing import Any
 
 from .config import Settings
 from .pipeline import process_row
+from .providers import _domain_matches_name
 from .store import Store
 
 
@@ -109,11 +110,51 @@ async def run_case(
     return result
 
 
+def check_domain_matching(check: Any) -> None:
+    """The gate that stops a search hit being taken as identity.
+
+    Without it the router assigned salezshark.com (a data vendor) to Thompson
+    Coburn, register.fca.org.uk to Ernst & Young and melaniebracewell.com -- a
+    comedian -- to Bracewell, then scraped THOSE sites for the firm's phone.
+    """
+    accept = [
+        ("thompsoncoburn.com", "Thompson Coburn LLP, St Louis"),
+        ("bracewell.com", "Bracewell LLP"),
+        ("thompsonbowie.com", "Thompson Bowie & Hatch LLC"),
+        ("reedsmith.com", "Reed Smith, London"),
+        ("preti.com", "Preti Flaherty"),
+        ("tmbf-law.com", "Trafton, Matzen, Belleau & Frenette"),  # initials
+        ("mckees-law.com", "McKees Law, Belfast"),  # name carries an office
+        ("jenner.com", "Jenner & Block LLP"),
+        ("dlapiper.com", "DLA Piper US"),
+        ("boiesbattin.com", "Battin Boies"),  # reordered words
+        ("ey.com", "Ernst & Young"),  # initials only
+        ("vcwlaw.co.uk", "VCW Legal"),
+        ("marks-clerk.com", "Marks & Clerk"),
+        ("khaitanco.com", "Khaitan & Co"),
+    ]
+    reject = [
+        ("salezshark.com", "Thompson Coburn"),
+        ("register.fca.org.uk", "Ernst & Young"),
+        ("lawyers.com", "VCW Legal"),
+        ("nhdlaw.com", "Thompson Bowie & Hatch"),
+        ("melaniebracewell.com", "Bracewell LLP"),
+        ("melaniebracewellcomedy.com", "Bracewell LLP"),
+        ("thelawofficesofsmith.com", "Smith Chambers"),
+        ("indeed.com", "Jenner & Block"),
+        ("law.com", "Sachs Law Group"),
+    ]
+    for dom, name in accept:
+        check(f"accept {dom} for {name!r}", _domain_matches_name(dom, name))
+    for dom, name in reject:
+        check(f"reject {dom} for {name!r}", not _domain_matches_name(dom, name))
+
+
 async def main() -> int:
     """Run selftest cases and print results."""
-    import address_filler.pipeline as pl
+    from . import pipeline as pl
 
-    pl.scrape_company = fake_scrape_company  # inject fake scraper
+    pl.scrape_company = fake_scrape_company  # type: ignore[assignment]
 
     tmp = Path(tempfile.mkdtemp())
     db = tmp / "t.sqlite"
@@ -241,6 +282,9 @@ async def main() -> int:
     check("checkpoint persisted all rows", len(store2.done_ids()) == 5)
     store2.close()
     store.close()
+
+    # --- Domain/name gate (no network) ---
+    check_domain_matching(check)
 
     logging.info("\nALL PASS" if ok else "\nSOME FAILED")
     return 0 if ok else 1

@@ -15,6 +15,7 @@ skipped. Safe to Ctrl-C; progress is flushed continuously.
 import argparse
 import asyncio
 import logging
+import re
 import signal
 import sys
 from pathlib import Path
@@ -22,7 +23,8 @@ from typing import Any
 
 import pandas as pd
 
-from .config import ALL_COLUMNS, COL_ID, Settings
+from .config import ALL_COLUMNS, COL_ID, COL_NAME, Settings
+from .dq_clean import HEADER_ALIASES
 from .pipeline import process_row
 from .providers import Providers
 from .store import Store
@@ -70,11 +72,45 @@ def parse_args() -> Settings:
 
 
 def load_rows(s: Settings) -> list[dict[Any, Any]]:
-    """Load rows from the input Excel file as a list of dictionaries."""
+    """Load rows from the input Excel file as a list of dictionaries.
+
+    Headers are canonicalised before use. Without this a workbook labelled
+    "Company Name"/"Street"/"City" silently produced an all-empty run: the
+    columns did not match ALL_COLUMNS, so every one was created as None, every
+    row looked blank to the router, and all of them came back `unresolved` while
+    the real data sat in the sheet untouched.
+
+    Raises:
+        SystemExit: If the id or company-name column cannot be identified.
+    """
     df = pd.read_excel(s.input_path, sheet_name=s.sheet_name, dtype=str)
-    for col in ALL_COLUMNS:
-        if col not in df.columns:
-            df[col] = None
+
+    renames = {}
+    for col in df.columns:
+        key = re.sub(r"[^a-z0-9]", "", str(col).strip().lower())
+        canon = HEADER_ALIASES.get(key)
+        if canon and canon != col and canon not in df.columns:
+            renames[col] = canon
+    if renames:
+        df = df.rename(columns=renames)
+        logger.info(f"Canonicalised headers: {renames}")
+
+    # Without an id or a name there is nothing to key on or search for, so fail
+    # loudly rather than producing a workbook full of `unresolved`.
+    essential = [c for c in (COL_ID, COL_NAME) if c not in df.columns]
+    if essential:
+        sys.exit(
+            f"Input is missing required column(s): {essential}\n"
+            f"Headers seen: {list(df.columns)}\n"
+            "Run src.dq_clean first, or rename the columns to match config.py."
+        )
+
+    created = [c for c in ALL_COLUMNS if c not in df.columns]
+    for col in created:
+        df[col] = None
+    if created:
+        logger.warning(f"Columns absent from the input, created empty: {created}")
+
     if s.limit:
         df = df.head(s.limit)
     return df.to_dict(orient="records")

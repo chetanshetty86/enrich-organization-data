@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from rapidfuzz import fuzz
 
 from .config import SOCIAL_OR_AGGREGATOR, Settings
 
@@ -131,14 +132,23 @@ class Providers:
         query = f"{company_name} official website {hint}".strip()
         try:
             results = await asyncio.to_thread(self._ddgs_text, query, 8)
-        except Exception:
-            logging.exception("Error during DDGS search")
+        except Exception as e:
+            logging.warning("domain search failed for %r: %s", company_name, e)
             return None
         for r in results:
             href = r.get("href") or r.get("url") or ""
             dom = _clean_domain(href)
-            if dom and not _is_junk_domain(dom):
-                return dom
+            if not dom or _is_junk_domain(dom):
+                continue
+            # A search hit is not evidence on its own. Taking the first result
+            # unchecked assigned salezshark.com (a data vendor) to Thompson
+            # Coburn, register.fca.org.uk to Ernst & Young and lawyers.com to
+            # VCW Legal -- and the scraper then lifted THOSE sites' phone
+            # numbers onto the firm's record.
+            if not _domain_matches_name(dom, company_name):
+                logging.debug("rejected %s for %r", dom, company_name)
+                continue
+            return dom
         return None
 
     def _ddgs_text(self, query: str, n: int) -> list[dict[str, Any]]:
@@ -169,8 +179,10 @@ class Providers:
             try:
                 r = await self.client.get(url)
                 return r if r.status_code < 400 else None
-            except Exception:
-                logging.exception("Error fetching URL: %s", url)
+            except Exception as e:
+                # A timeout or refused connection is routine at this scale, and
+                # a full traceback per failed fetch buries the run's own output.
+                logging.debug("fetch failed for %s: %s", url, type(e).__name__)
                 return None
 
     async def _get_json(
@@ -208,6 +220,141 @@ def _clean_domain(url_or_domain: str) -> str | None:
 def _is_junk_domain(domain: str) -> bool:
     """Check if a domain is considered junk or an aggregator."""
     return any(domain == j or domain.endswith("." + j) for j in SOCIAL_OR_AGGREGATOR)
+
+
+# Words that carry no identifying information, so they are excluded when asking
+# whether a domain accounts for a firm's name.
+_GENERIC_NAME_WORDS = frozenset(
+    {
+        "law",
+        "laws",
+        "legal",
+        "lawyers",
+        "lawyer",
+        "attorney",
+        "attorneys",
+        "advocates",
+        "advocate",
+        "solicitors",
+        "solicitor",
+        "barristers",
+        "chambers",
+        "group",
+        "partners",
+        "partner",
+        "associates",
+        "associate",
+        "firm",
+        "office",
+        "offices",
+        "practice",
+        "international",
+        "global",
+        "company",
+        "co",
+        "and",
+        "the",
+        "of",
+        "llp",
+        "llc",
+        "ltd",
+        "limited",
+        "inc",
+        "plc",
+        "pllc",
+        "pc",
+        "pa",
+        "gmbh",
+        "sa",
+        "spa",
+        "srl",
+        "bv",
+        "nv",
+        "ab",
+        "as",
+        "oy",
+        "kg",
+        "ag",
+        "abogados",
+        "advogados",
+        "avocats",
+        "rechtsanwaelte",
+        "estudio",
+        "bufete",
+        "consulting",
+        "consultants",
+        "services",
+        "solutions",
+    }
+)
+
+
+def _name_tokens(name: str) -> list[str]:
+    """Identifying words in a company name, lowercased."""
+    words = re.findall(r"[A-Za-z0-9]+", name.lower())
+    return [w for w in words if len(w) >= 3 and w not in _GENERIC_NAME_WORDS]
+
+
+def _domain_matches_name(domain: str, name: str) -> bool:
+    """True if the domain plausibly belongs to the named company.
+
+    A guard on search results, which are ranked by relevance to a query rather
+    than by identity. Accepts on any of four grounds:
+
+      - the name reduces to the domain label, or vice versa
+        (thompsoncoburn.com, mckees-law.com)
+      - every identifying word in the name appears in the label
+        (boiesbattin.com for "Battin Boies")
+      - the label carries the name's initials (tmbf-law.com for
+        "Trafton, Matzen, Belleau & Frenette")
+      - the two are a close fuzzy match
+
+    Rejects register.fca.org.uk for "Ernst & Young", salezshark.com for
+    "Thompson Coburn" and nhdlaw.com for "Thompson Bowie & Hatch".
+    """
+    tokens = _name_tokens(name)
+    if not tokens:
+        return False
+    # The registrable label, e.g. "register" from register.fca.org.uk.
+    first_label = re.sub(r"[^a-z0-9]", "", domain.split(".")[0].lower())
+    # The whole host without dots, so "marks-clerk.co.uk" still reads as one word.
+    whole = re.sub(r"[^a-z0-9]", "", domain.lower())
+    compact = "".join(tokens)
+    if not first_label:
+        return False
+
+    for label in (first_label, whole):
+        if not compact:
+            break
+        # Domain fully explained by the name (jenner.com for "Jenner & Block"):
+        # no further evidence needed.
+        if label in compact:
+            return True
+        # Name inside a longer domain: only when the domain LEADS with it.
+        # A firm's site starts with the firm name (vcwlaw.co.uk, khaitanco.com);
+        # a coincidental match sits mid-label, which is how "Bracewell" ended up
+        # pointing at melaniebracewell.com -- a comedian.
+        if label.startswith(compact):
+            return True
+    # Coverage in BOTH directions. Requiring every token fails on names that
+    # carry an office ("McKees Law, Belfast" vs mckees-law.com); requiring only
+    # one lets a long unrelated domain through on a single word
+    # (melaniebracewellcomedy.com for "Bracewell"). Half of the name's tokens
+    # must match, and they must account for half of the domain label.
+    matched = [t for t in tokens if t in first_label]
+    if matched and any(first_label.startswith(t) for t in matched):
+        token_cover = len(matched) / len(tokens)
+        label_cover = sum(len(t) for t in matched) / len(first_label)
+        if token_cover >= 0.5 and label_cover >= 0.5:
+            return True
+    initials = "".join(t[0] for t in tokens)
+    # An exact initials domain is specific enough at any length (ey.com for
+    # "Ernst & Young"); as a substring it needs 3+ to avoid chance hits.
+    if len(initials) >= 2 and initials == first_label:
+        return True
+    if len(initials) >= 3 and initials in first_label:
+        return True
+    return bool(fuzz.ratio(compact, first_label) >= 82)
 
 
 PHONE_RE = re.compile(r"tel:([+0-9()\-\s.]{6,})", re.I)

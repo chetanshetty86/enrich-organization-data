@@ -99,7 +99,12 @@ async def process_row(
 
     # ---- A. URL ----
     if s.fill_url and is_empty(row.get(COL_URL)) and not is_empty(name):
-        domain = await _cached_domain(prov, store, str(name), country_hint)
+        # City as well as country: the cleaned name no longer carries a legal
+        # suffix or an office location, so the query needs the place back to
+        # distinguish same-named firms.
+        domain = await _cached_domain(
+            prov, store, str(name), f"{city_hint} {country_hint}".strip()
+        )
         if domain:
             row[COL_URL] = f"https://{domain}"
             filled.append(COL_URL)
