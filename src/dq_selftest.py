@@ -550,6 +550,57 @@ def test_promotion(c: Checker) -> None:
     c.check("present url kept", r["company_url"], "https://www.realsite.com")
 
 
+def test_trailing_fragment_is_not_always_a_place(c: Checker) -> None:
+    """An unrecognised legal suffix must not become a city.
+
+    A full-file count found the commonest "cities" recovered from firm names were
+    entity forms: "S.A. de C.V." (114 rows), "UAB" (49), "N.A." (24),
+    "S. de R.L. de C.V." (21), "Lda." (12), plus practice descriptors such as
+    "Solicitors" (10) and "Abogados" (10).
+    """
+    from .dq_clean import _is_place_like
+
+    for junk in (
+        "S.A. de C.V.",
+        "S.A.. de C.V..",
+        "UAB",
+        "N.A.",
+        "C.A.",
+        "S. de R.L. de C.V.",
+        "S.A.P.I. de C.V.",
+        "Lda.",
+        "Lda",
+        "Solicitors",
+        "Abogados",
+        "Advogados",
+        "CPA",
+        "Associates",
+    ):
+        c.check(f"{junk!r} is not a place", _is_place_like(junk), False)
+    for place in (
+        "St Louis",
+        "Portland USA",
+        "London",
+        "Belfast",
+        "Chicago",
+        "Kansas City",
+        "Sao Paulo",
+        "Los Angeles",
+    ):
+        c.check(f"{place!r} is a place", _is_place_like(place), True)
+    # End to end: the suffix is stripped and no city is invented.
+    r = clean(company_name="Grupo Industrial Saltillo, S.A. de C.V.")
+    c.check("no phantom city", r["city"], "")
+    c.check("suffix recognised", r["company_name_suffix"], "S.A. de C.V.")
+    c.check("base is bare", r["company_name_base"], "Grupo Industrial Saltillo")
+    c.check("UAB not a city", clean(company_name="Vilgerts, UAB")["city"], "")
+    c.check(
+        "Solicitors not a city",
+        clean(company_name="Some Practice, Solicitors")["city"],
+        "",
+    )
+
+
 def test_slim_output(c: Checker) -> None:
     """The delivered workbook carries only the nine core columns."""
     from .dq_clean import CORE_COLUMNS as CORE
@@ -619,6 +670,7 @@ def main() -> int:
         test_geography,
         test_url_and_phone,
         test_promotion,
+        test_trailing_fragment_is_not_always_a_place,
         test_slim_output,
         test_audit_trail,
     ):

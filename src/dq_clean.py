@@ -404,6 +404,21 @@ SUFFIX_CANON: dict[str, tuple[str, str]] = {
     "oao": ("OAO", "JSC"),
     "zao": ("ZAO", "JSC"),
     "ooo": ("OOO", "OOO"),
+    # Forms found only by auditing what leaked into the city column.
+    "lda": ("Lda.", "LDA"),
+    "uab": ("UAB", "UAB"),
+    "na": ("N.A.", "NA"),
+    "sadecv": ("S.A. de C.V.", "SADECV"),
+    "sderldecv": ("S. de R.L. de C.V.", "SDERL"),
+    "sderl": ("S. de R.L.", "SDERL"),
+    "sapidecv": ("S.A.P.I. de C.V.", "SAPI"),
+    "sabdecv": ("S.A.B. de C.V.", "SAB"),
+    "scdecv": ("S.C. de C.V.", "SC"),
+    "oyab": ("Oy Ab", "OY"),
+    "kda": ("K/S", "KS"),
+    "ks": ("K/S", "KS"),
+    "sende": ("SENC", "SENC"),
+    "senc": ("SENC", "SENC"),
 }
 
 # Trailing suffix, optionally repeated (", Inc." / " Pty Ltd" / " GmbH & Co. KG").
@@ -1489,7 +1504,7 @@ def clean_name(raw: str, rep: Report, s: CleanSettings) -> dict[str, str]:
     tail = re.search(r",\s*([A-Z][\w .'À-ſ-]{2,30})$", value)
     if tail:
         candidate = tail.group(1).strip()
-        if _alnum(candidate) not in SUFFIX_CANON:
+        if _is_place_like(candidate):
             out["company_name_location_hint"] = candidate
             rep.flag(COL_NAME, "name_has_trailing_location")
             tail_text = value[tail.start() :]
@@ -1709,6 +1724,103 @@ def clean_phone(raw: str, rep: Report) -> tuple[str, str, str, str]:
 # --------------------------------------------------------------------------
 # Row assembly
 # --------------------------------------------------------------------------
+
+
+# Words naming a practice or profession, never an office location. A trailing
+# ", Solicitors" or ", Abogados" is part of how the firm describes itself.
+NON_PLACE_WORDS: frozenset[str] = frozenset(
+    {
+        "solicitors",
+        "solicitor",
+        "abogados",
+        "abogado",
+        "advogados",
+        "advogado",
+        "avocats",
+        "avocat",
+        "attorneys",
+        "attorney",
+        "lawyers",
+        "lawyer",
+        "barristers",
+        "barrister",
+        "advocates",
+        "advocate",
+        "avvocati",
+        "rechtsanwaelte",
+        "rechtsanwalte",
+        "anwaelte",
+        "notaires",
+        "notaries",
+        "notary",
+        "notarios",
+        "escribanos",
+        "cpa",
+        "cpas",
+        "accountants",
+        "auditores",
+        "auditors",
+        "contadores",
+        "consultores",
+        "consultants",
+        "consulting",
+        "asociados",
+        "associates",
+        "associati",
+        "associes",
+        "partners",
+        "partnership",
+        "chambers",
+        "counsel",
+        "counsellors",
+        "attorneysatlaw",
+        "patentanwaelte",
+        "sociedade",
+        "sociedad",
+        "societe",
+        "studio",
+        "bufete",
+        "estudio",
+        "cabinet",
+        "kanzlei",
+        "despacho",
+        "firm",
+        "office",
+        "offices",
+        "group",
+    }
+)
+# Connector words inside an entity form ("S.A. de C.V.").
+_FORM_CONNECTORS: frozenset[str] = frozenset(
+    {"de", "del", "da", "do", "y", "e", "and", "of", "la", "el", "en", "des"}
+)
+
+
+def _is_place_like(candidate: str) -> bool:
+    """Could this trailing name fragment be an office location?
+
+    Rejecting only fragments already in SUFFIX_CANON was not enough: every
+    entity form absent from that table ("UAB", "S. de R.L. de C.V.") was read as
+    a city. The discriminator is capitalisation. Entity forms and professional
+    acronyms are written in capitals or as dotted initials; a place name in this
+    source is title case ("Portland USA", "St Louis", "Belfast").
+
+    Args:
+        candidate: Text captured after the final comma in a company name.
+
+    Returns:
+        True if it is plausibly a location.
+    """
+    if _alnum(candidate) in SUFFIX_CANON:
+        return False
+    words = [w for w in re.split(r"[\s.]+", candidate) if w]
+    meaningful = [w for w in words if w.lower() not in _FORM_CONNECTORS]
+    if not meaningful:
+        return False
+    # "UAB", "N.A.", "CPA", "S.A. de C.V." -> all capitals once connectors go.
+    if all(w.isupper() for w in meaningful):
+        return False
+    return all(w.lower() not in NON_PLACE_WORDS for w in meaningful)
 
 
 def _place_location_hint(out: dict[str, Any], hint: str, rep: Report) -> bool:
