@@ -27,8 +27,13 @@ from .config import (
     Settings,
 )
 from .matcher import apply_candidate, is_empty, missing_fields, norm, score_confidence
+from .providers import _clean_domain
 from .scrape import scrape_company
 from .store import Store
+
+# Ranked candidates are tried in order; beyond a few the cost outweighs the
+# chance of a hit.
+MAX_GEOCODE_ATTEMPTS = 4
 
 
 def _addr_query(row: dict[str, Any]) -> str:
@@ -147,10 +152,22 @@ async def process_row(
             else:
                 candidate, src = None, "none"
 
+        if src == "ambiguous_multi_office":
+            # The site had addresses in more than one country and named no head
+            # office. Nothing is filled; the row is marked for a human.
+            flags.append("website_addresses_ambiguous")
+
         if candidate:
+            uncorroborated = src == "scrape+geocode" and all(
+                is_empty(row.get(f)) for f in (COL_CITY, COL_COUNTRY)
+            )
             got, conflicts = apply_candidate(
                 row, candidate, src, s.fuzzy_conflict_threshold
             )
+            if uncorroborated and got:
+                # Taken from the firm's website with nothing in the row to check
+                # it against. Plausible, not verified.
+                flags.append("address_from_website_uncorroborated")
             hard_conflict = any(c in (COL_CITY, COL_COUNTRY) for c in conflicts)
             if candidate.get("confidence", 1.0) >= s.min_geocode_confidence or got:
                 filled += got
@@ -214,7 +231,19 @@ async def _scrape_then_geocode(
     city: Any,
     domain: str | None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Scrape the site for a street line, then geocode it for clean components."""
+    """Scrape the site for a street line, then geocode it for clean components.
+
+    The site is whichever is already known: the row's own company_url first, a
+    domain found earlier in this row second, and only then a fresh search. The
+    row's URL used to be ignored here, so a row that already carried a website
+    still paid for a DDGS lookup -- and got whatever that returned instead of
+    the address on the site it already pointed at.
+
+    Address candidates arrive ranked with any headquarters block first, so the
+    first one that geocodes is the one to keep.
+    """
+    if domain is None and not is_empty(row.get(COL_URL)):
+        domain = _clean_domain(str(row[COL_URL]))
     if domain is None and not is_empty(name):
         domain = await _cached_domain(prov, store, str(name), str(country))
     if not domain:
@@ -222,11 +251,59 @@ async def _scrape_then_geocode(
     data = await scrape_company(prov, domain, _geo_tokens(row), str(city))
     if data.get("url") and is_empty(row.get(COL_URL)):
         row[COL_URL] = data["url"]
-    for line in data.get("address_lines", []):
+    lines = data.get("address_lines") or []
+    # Capped: at the public Nominatim rate, geocoding every candidate would cost
+    # more than ten seconds for a single row.
+    results: list[dict[str, Any]] = []
+    for line in list(lines)[:MAX_GEOCODE_ATTEMPTS]:
         geo = await _cached_geocode(prov, store, line)
         if geo and (geo.get("street") or geo.get("zip")):
-            return geo, "scrape+geocode"
-    return None, "none"
+            results.append(geo)
+    if not results and getattr(prov, "llm", None) is not None:
+        # Deterministic extraction found nothing usable on a page that did
+        # download. This is the tail the rules cannot generalise to -- an address
+        # in a sentence, split across table cells, or labelled in another
+        # language -- so ask the model, then geocode what it returns.
+        page_text = data.get("page_text")
+        if isinstance(page_text, str) and page_text:
+            extracted = await prov.llm.extract(page_text, str(name or ""))
+            if extracted:
+                for query in prov.llm.geocode_queries(extracted)[:MAX_GEOCODE_ATTEMPTS]:
+                    geo = await _cached_geocode(prov, store, query)
+                    if geo and (geo.get("street") or geo.get("zip")):
+                        return geo, "llm+geocode"
+
+    if not results:
+        return None, "none"
+
+    # A global firm's site lists every office and marks none of them as the head
+    # office, so the best-scoring block is effectively arbitrary. Scraping ey.com
+    # this way produced "244 Kwattaweg, Paramaribo" -- an EY office, but in
+    # Suriname. Where the recovered addresses sit in different countries and
+    # nothing identifies a headquarters, decline rather than pick one.
+    countries = {
+        str(r.get("country")).strip().lower() for r in results if r.get("country")
+    }
+    if len(countries) > 1:
+        return None, "ambiguous_multi_office"
+
+    # Corroborate against whatever the row already knew. With nothing to check
+    # against, the address is still returned but the caller flags it.
+    for field in (COL_COUNTRY, COL_CITY):
+        known = row.get(field)
+        if (
+            not is_empty(known)
+            and results[0].get(field)
+            and not _agrees_loosely(str(known), str(results[0][field]))
+        ):
+            return None, "ambiguous_multi_office"
+    return results[0], "scrape+geocode"
+
+
+def _agrees_loosely(a: str, b: str) -> bool:
+    """True if two place strings plausibly denote the same place."""
+    x, y = norm(a), norm(b)
+    return bool(x and y and (x in y or y in x))
 
 
 def _meta(

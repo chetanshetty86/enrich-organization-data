@@ -57,6 +57,13 @@ def parse_args() -> Settings:
     p.add_argument("--no-url", action="store_true")
     p.add_argument("--no-phone", action="store_true")
     p.add_argument("--export-only", action="store_true")
+    p.add_argument(
+        "--llm",
+        action="store_true",
+        help="Use Azure OpenAI to read an address off pages the rules cannot "
+        "parse. Needs AZURE_OPENAI_* in the environment or .env. Sends page "
+        "text off-site; off by default.",
+    )
     a = p.parse_args()
 
     s.input_path = a.input
@@ -73,6 +80,7 @@ def parse_args() -> Settings:
     s.scrape_enabled = not a.no_scrape
     s.fill_url = not a.no_url
     s.fill_phone = not a.no_phone
+    s.llm_fallback = a.llm
     s._export_only = a.export_only  # type: ignore
     return s
 

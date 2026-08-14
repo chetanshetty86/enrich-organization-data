@@ -16,6 +16,7 @@ from typing import Any
 from .config import Settings
 from .pipeline import process_row
 from .providers import _domain_matches_name
+from .scrape import assemble_address, extract_address_lines
 from .store import Store
 
 
@@ -148,6 +149,61 @@ def check_domain_matching(check: Any) -> None:
         check(f"accept {dom} for {name!r}", _domain_matches_name(dom, name))
     for dom, name in reject:
         check(f"reject {dom} for {name!r}", not _domain_matches_name(dom, name))
+
+
+def check_address_assembly(check: Any) -> None:
+    """Turning a contact-page block into something the geocoder accepts.
+
+    On a real contact page the street and the town are separated by phone, fax
+    and email, so no contiguous substring is a valid address. These are verbatim
+    blocks from law firm sites, with the expected query verified against the live
+    geocoder.
+    """
+    cases = [
+        (
+            "Contact Info Address 200 Middle Street, Suite 1001 Phone (207) "
+            "774-9000 Fax (207) 775-0612 Email info@curtisthaxter.com "
+            "Portland, ME 04101",
+            "200 Middle Street, Portland, ME 04101",
+        ),
+        (
+            "Office Hours Monday-Friday: 8:00 am to 5:00 pm Contact Info Ten "
+            "Minot Avenue, P.O. Box 470 Auburn, ME 04212-0470 207-784-4531",
+            "Ten Minot Avenue, Auburn, ME 04212-0470",
+        ),
+        (
+            "Contact Foot Anstey McKees Our Address The Linenhall 32-38 "
+            "Linenhall Street Belfast BT2 8BG Northern Ireland",
+            "The Linenhall 32-38 Linenhall Street, Belfast BT2 8BG",
+        ),
+        (
+            "32-38 Linenhall Street, Belfast, BT2 8BG",
+            "32-38 Linenhall Street, Belfast, BT2 8BG",
+        ),
+    ]
+    for raw, want in cases:
+        check(f"assemble {want!r}", assemble_address(raw) == want)
+    # Nothing address-like must not produce a query.
+    for junk in (
+        "A full list of Partners is available from our Registered Office.",
+        "Copyright 2023 Curtis Thaxter LLC. All rights reserved.",
+    ):
+        check(f"no address from {junk[:34]!r}", assemble_address(junk) is None)
+
+
+def check_hq_ranking(check: Any) -> None:
+    """A head office block must outrank a branch office block."""
+    html = """
+    <h2>Branch Office</h2>
+    <p>12 Side Lane, Smalltown, SM1 1AA</p>
+    <h2>Head Office</h2>
+    <p>1 Main Street, Bigcity, BC1 1AA</p>
+    """
+    lines = extract_address_lines(html)
+    check("some address found", bool(lines))
+    if lines:
+        check("head office ranked first", "Main Street" in lines[0])
+        check("branch not first", "Side Lane" not in lines[0])
 
 
 async def main() -> int:
@@ -283,8 +339,10 @@ async def main() -> int:
     store2.close()
     store.close()
 
-    # --- Domain/name gate (no network) ---
+    # --- Offline checks on the website-scraping path ---
     check_domain_matching(check)
+    check_address_assembly(check)
+    check_hq_ranking(check)
 
     logging.info("\nALL PASS" if ok else "\nSOME FAILED")
     return 0 if ok else 1

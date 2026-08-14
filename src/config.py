@@ -133,6 +133,10 @@ class Settings:
     fill_phone: bool = True  # try to recover phone by scraping
     scrape_enabled: bool = True  # allow website scraping for street/phone
     use_clearbit_autocomplete: bool = False  # legacy/unsupported; off by default
+    # Off by default. Enabling it sends page text and company names to Azure
+    # OpenAI, which is a data-handling decision, and it costs money per row.
+    # It only ever runs where deterministic extraction found nothing.
+    llm_fallback: bool = False
 
     # ---- Matching thresholds ----
     fuzzy_conflict_threshold: int = 80  # <this => present cell conflicts w/ source

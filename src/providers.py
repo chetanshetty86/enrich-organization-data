@@ -63,10 +63,27 @@ class Providers:
         self.geo_limiter = RateLimiter(settings.geocode_min_interval)
         self.search_limiter = RateLimiter(settings.search_min_interval)
         self.http_sem = asyncio.Semaphore(settings.http_concurrency)
+        # Present only when --llm is passed AND the AZURE_OPENAI_* variables are
+        # set; the pipeline treats None as "no fallback available".
+        self.llm: Any = None
+        if getattr(settings, "llm_fallback", False):
+            from .llm_extract import AddressLLM, LLMConfig
+
+            cfg = LLMConfig()
+            if cfg.configured:
+                self.llm = AddressLLM(cfg)
+                logging.info("LLM fallback enabled (deployment %s)", cfg.deployment)
+            else:
+                logging.warning(
+                    "--llm requested but %s not set; continuing without it",
+                    ", ".join(cfg.missing()),
+                )
 
     async def aclose(self) -> None:
-        """Close the HTTP client."""
+        """Close the HTTP client and the LLM client, if any."""
         await self.client.aclose()
+        if self.llm is not None:
+            await self.llm.aclose()
 
     # ---------- Geocoding (Nominatim REST) ----------
 
