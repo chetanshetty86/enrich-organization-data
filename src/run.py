@@ -23,7 +23,13 @@ from typing import Any
 
 import pandas as pd
 
-from .config import ALL_COLUMNS, COL_ID, COL_NAME, Settings
+from .config import (
+    ALL_COLUMNS,
+    COL_ID,
+    COL_NAME,
+    Settings,
+    is_missing_text,
+)
 from .dq_clean import HEADER_ALIASES
 from .pipeline import process_row
 from .providers import Providers
@@ -113,6 +119,23 @@ def load_rows(s: Settings) -> list[dict[Any, Any]]:
 
     if s.limit:
         df = df.head(s.limit)
+
+    # Blank the placeholders at ingestion. "Undefined", "NULL" and "N/A" are not
+    # values, and leaving them in place has two effects: the router sees a
+    # populated cell and never fills it, and the text survives into the output.
+    # Recognising them as gaps is not enough on its own -- the filler only ever
+    # writes into an empty cell, it never clears one -- so they are cleared here.
+    # After --limit, so the count reflects the rows actually processed.
+    blanked = 0
+    for col in ALL_COLUMNS:
+        if col == COL_ID:
+            continue  # a placeholder id is a data problem, not a gap to fill
+        series = df[col]
+        mask = series.notna() & series.map(lambda v: is_missing_text(str(v)))
+        blanked += int(mask.sum())
+        df.loc[mask, col] = None
+    if blanked:
+        logger.info(f"Blanked {blanked:,} placeholder cells (NULL/Undefined/N/A/...)")
     return df.to_dict(orient="records")
 
 

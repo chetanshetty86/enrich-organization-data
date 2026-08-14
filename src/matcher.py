@@ -19,15 +19,21 @@ from .config import (
     COL_CITY,
     COL_COUNTRY,
     COL_STATE,
+    is_missing_text,
 )
 
 
 def is_empty(v: Any) -> bool:
-    """Return True if the value is considered empty."""
+    """Return True if the value is considered empty.
+
+    Delegates to the shared vocabulary in config so the filler and the cleaning
+    pass cannot drift apart. This function previously carried its own six-entry
+    list that omitted "Undefined", which meant 123,664 placeholder cities and
+    countries were treated as real values on a raw workbook.
+    """
     if v is None:
         return True
-    s = str(v).strip().lower()
-    return s in ("", "nan", "none", "null", "n/a", "-")
+    return is_missing_text(str(v))
 
 
 def norm(v: Any) -> str:

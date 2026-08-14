@@ -67,6 +67,8 @@ from typing import Any
 import openpyxl
 from rapidfuzz import fuzz
 
+from .config import is_missing_text
+
 logger = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------
@@ -173,59 +175,15 @@ META_COLUMNS = ["_dq_severity", "_dq_changed", "_dq_actions", "_dq_flags"]
 # Sentinels and junk
 # --------------------------------------------------------------------------
 
-# Placeholder text that means "no value". Compared case-insensitively against
-# the whitespace-stripped cell. Sourced from a full scan of the input, not
-# guessed: NULL/Undefined alone account for ~1.7m cells.
-SENTINELS: frozenset[str] = frozenset(
-    {
-        "",
-        "null",
-        "nulo",
-        "undefined",
-        "undef",
-        "n/a",
-        "n\\a",
-        "na",
-        "n.a.",
-        "n.a",
-        "none",
-        "none.",
-        "nil",
-        "nan",
-        "unknown",
-        "not available",
-        "not applicable",
-        "not provided",
-        "no data",
-        "missing",
-        "blank",
-        "empty",
-        "tbd",
-        "tbc",
-        "to be confirmed",
-        "nenhuma",
-        "nenhum",
-        "sem informacao",
-        "sin datos",
-        "no aplica",
-        # Excel error literals -- these are conversion artefacts, not values.
-        "#n/a",
-        "#name?",
-        "#ref!",
-        "#value!",
-        "#null!",
-        "#div/0!",
-        "#num!",
-        "0",
-        "00",
-        "000",
-    }
-)
+# The sentinel vocabulary now lives in config.SENTINELS so that the filler's
+# is_empty() and this pass agree on what "missing" means. They previously kept
+# separate lists and the filler's omitted "Undefined".
 
-# A cell made up entirely of punctuation/repeats ("...", "--", "//", "??").
-JUNK_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
-# A single character repeated ("xxxx", "----").
-JUNK_REPEAT_RE = re.compile(r"^(.)\1{1,}$")
+
+def is_sentinel(value: str) -> bool:
+    """True if the value is a placeholder rather than data."""
+    return is_missing_text(value)
+
 
 # --------------------------------------------------------------------------
 # Character-level hygiene
@@ -1231,16 +1189,6 @@ def _places_agree(a: str, b: str) -> bool:
     if x == y or x in y or y in x:
         return True
     return bool(fuzz.token_set_ratio(ea, eb) >= 88)
-
-
-def is_sentinel(value: str) -> bool:
-    """True if the value is a placeholder rather than data."""
-    s = value.strip()
-    if s.lower() in SENTINELS:
-        return True
-    if JUNK_ONLY_RE.match(s):
-        return True
-    return bool(len(s) > 1 and JUNK_REPEAT_RE.match(s))
 
 
 def scrub(value: str, column: str, rep: Report) -> str:

@@ -3,6 +3,7 @@
 Override any of these with CLI flags in run.py, or edit here. Everything that touches an external service is tunable so you can dial the job up/down without code changes.
 """
 
+import re
 from dataclasses import dataclass, field
 
 # ---- Columns (exact headers in the workbook) ----
@@ -19,6 +20,81 @@ COL_PHONE = "company_phone"
 ADDRESS_FIELDS = [COL_STREET, COL_CITY, COL_ZIP, COL_STATE, COL_COUNTRY]
 FILLABLE_FIELDS = ADDRESS_FIELDS + [COL_URL, COL_PHONE]
 ALL_COLUMNS = [COL_ID, COL_NAME] + ADDRESS_FIELDS + [COL_URL, COL_PHONE]
+
+# ---- What counts as "no value" -------------------------------------------
+# ONE vocabulary, shared by the cleaning pass and the filler. They used to keep
+# separate lists, and the filler's was much shorter: it knew "NULL" but not
+# "Undefined". So on a raw workbook every "Undefined" city/state/country looked
+# like real data -- never filled, echoed straight into the output, and worse,
+# concatenated into the geocoder query as "Undefined, Undefined, Undefined".
+# Anything added here is honoured by both halves of the project.
+SENTINELS: frozenset[str] = frozenset(
+    {
+        "",
+        "null",
+        "nulo",
+        "undefined",
+        "undef",
+        "n/a",
+        "n\\a",
+        "na",
+        "n.a.",
+        "n.a",
+        "none",
+        "none.",
+        "nil",
+        "nan",
+        "unknown",
+        "not available",
+        "not applicable",
+        "not provided",
+        "no data",
+        "missing",
+        "blank",
+        "empty",
+        "tbd",
+        "tbc",
+        "to be confirmed",
+        "nenhuma",
+        "nenhum",
+        "sem informacao",
+        "sin datos",
+        "no aplica",
+        # Excel error literals -- conversion artefacts, not values.
+        "#n/a",
+        "#name?",
+        "#ref!",
+        "#value!",
+        "#null!",
+        "#div/0!",
+        "#num!",
+        "0",
+        "00",
+        "000",
+    }
+)
+# A cell made up entirely of punctuation ("...", "--", "//", "??").
+JUNK_ONLY_RE = re.compile(r"^[\W_]+$", re.UNICODE)
+# A single character repeated ("xxxx", "----").
+JUNK_REPEAT_RE = re.compile(r"^(.)\1{1,}$")
+
+
+def is_missing_text(value: str) -> bool:
+    """True if the text is a placeholder rather than a value.
+
+    Args:
+        value: The cell text, already coerced to str.
+
+    Returns:
+        True for a known sentinel or a punctuation-only / repeated-character
+        cell.
+    """
+    s = value.strip()
+    if s.lower() in SENTINELS:
+        return True
+    if JUNK_ONLY_RE.match(s):
+        return True
+    return bool(len(s) > 1 and JUNK_REPEAT_RE.match(s))
 
 
 @dataclass
