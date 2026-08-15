@@ -8,6 +8,7 @@ policy stays in one place.
 
 import asyncio
 import logging
+import random
 import re
 import time
 from typing import Any
@@ -46,6 +47,77 @@ class RateLimiter:
             self._last = time.monotonic()
 
 
+class SearchThrottle:
+    """Politeness controller for the search layer.
+
+    Spaces out calls, slows down when the far end complains, and stops calling
+    altogether for a cooldown after repeated failures. Callers ask `allowed()`
+    first: when the breaker is open it returns False immediately so the row
+    carries on without a domain rather than the worker sleeping for minutes.
+    """
+
+    def __init__(
+        self,
+        min_interval: float,
+        jitter: float = 0.4,
+        failure_threshold: int = 5,
+        pause_seconds: float = 600.0,
+        max_backoff: float = 120.0,
+    ) -> None:
+        """Configure the throttle."""
+        self.base_interval = min_interval
+        self.jitter = jitter
+        self.failure_threshold = failure_threshold
+        self.pause_seconds = pause_seconds
+        self.max_backoff = max_backoff
+        self._lock = asyncio.Lock()
+        self._last = 0.0
+        self._consecutive_failures = 0
+        self._paused_until = 0.0
+        self.calls = 0
+        self.failures = 0
+        self.skipped = 0
+
+    async def allowed(self) -> bool:
+        """Wait for the next slot; False means the breaker is open, skip."""
+        async with self._lock:
+            now = time.monotonic()
+            if now < self._paused_until:
+                self.skipped += 1
+                return False
+            # Each consecutive failure doubles the wait, up to a ceiling.
+            interval = min(
+                self.base_interval * (2**self._consecutive_failures),
+                self.max_backoff,
+            )
+            interval += random.uniform(0, interval * self.jitter)
+            gap = interval - (now - self._last)
+            if gap > 0:
+                await asyncio.sleep(gap)
+            self._last = time.monotonic()
+            self.calls += 1
+            return True
+
+    def succeeded(self) -> None:
+        """Reset the backoff."""
+        self._consecutive_failures = 0
+
+    def failed(self, reason: str = "") -> None:
+        """Record a failure and open the breaker once the threshold is hit."""
+        self.failures += 1
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= self.failure_threshold:
+            self._paused_until = time.monotonic() + self.pause_seconds
+            self._consecutive_failures = 0
+            logging.warning(
+                "Search paused for %.0fs after %d consecutive failures (%s). "
+                "Rows continue without search-derived domains.",
+                self.pause_seconds,
+                self.failure_threshold,
+                reason or "unknown",
+            )
+
+
 class Providers:
     """Holds the shared HTTP client + limiters.
 
@@ -61,7 +133,12 @@ class Providers:
             follow_redirects=True,
         )
         self.geo_limiter = RateLimiter(settings.geocode_min_interval)
-        self.search_limiter = RateLimiter(settings.search_min_interval)
+        self.search_limiter = SearchThrottle(
+            settings.search_min_interval,
+            jitter=getattr(settings, "search_jitter", 0.4),
+            failure_threshold=getattr(settings, "search_failure_threshold", 5),
+            pause_seconds=getattr(settings, "search_pause_seconds", 600.0),
+        )
         self.http_sem = asyncio.Semaphore(settings.http_concurrency)
         # Present only when --llm is passed AND the AZURE_OPENAI_* variables are
         # set; the pipeline treats None as "no fallback available".
@@ -145,13 +222,23 @@ class Providers:
                 return dom
         if DDGS is None:
             return None
-        await self.search_limiter.wait()
+        if not await self.search_limiter.allowed():
+            return None
         query = f"{company_name} official website {hint}".strip()
         try:
             results = await asyncio.to_thread(self._ddgs_text, query, 8)
         except Exception as e:
-            logging.warning("domain search failed for %r: %s", company_name, e)
+            # 429s and captcha pages surface here. Recording the failure backs
+            # the next attempt off rather than knocking again on the same beat.
+            self.search_limiter.failed(type(e).__name__)
+            logging.debug("domain search failed for %r: %s", company_name, e)
             return None
+        if not results:
+            # An empty result set from every pinned engine usually means they
+            # all refused, not that the firm has no website.
+            self.search_limiter.failed("empty")
+            return None
+        self.search_limiter.succeeded()
         for r in results:
             href = r.get("href") or r.get("url") or ""
             dom = _clean_domain(href)
@@ -169,9 +256,15 @@ class Providers:
         return None
 
     def _ddgs_text(self, query: str, n: int) -> list[dict[str, Any]]:
-        """Run DDGS text search synchronously."""
+        """Run DDGS text search synchronously against the pinned backends.
+
+        `backend` defaults to "auto" in ddgs, which queries all nine engines for
+        every lookup. Naming only the engines that still answer is both gentler
+        and faster.
+        """
+        backend = getattr(self.s, "search_backend", "auto")
         with DDGS() as ddgs:
-            return list(ddgs.text(query, max_results=n))
+            return list(ddgs.text(query, max_results=n, backend=backend))
 
     async def _clearbit_domain(self, name: str) -> str | None:
         """Fetch domain from Clearbit autocomplete API."""

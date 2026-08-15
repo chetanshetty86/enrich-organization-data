@@ -119,7 +119,20 @@ class Settings:
     # ---- Rate limits (seconds between calls, PER provider) ----
     # Public Nominatim requires >= 1s. Self-hosted Photon/Nominatim: set ~0.
     geocode_min_interval: float = 1.1
-    search_min_interval: float = 1.5
+    # Raised from 1.5s. Combined with a pinned backend list this cuts the
+    # request rate to search engines by roughly an order of magnitude.
+    search_min_interval: float = 3.0
+    # Fraction of the interval added at random, so the cadence is not a fixed
+    # metronome.
+    search_jitter: float = 0.4
+    # ddgs backends to use. "auto" fans out to all nine engines per lookup;
+    # these are the ones observed still answering with HTTP 200. Comma-delimited.
+    search_backend: str = "yandex,yahoo,duckduckgo"
+    # Consecutive failures before search is paused entirely.
+    search_failure_threshold: int = 5
+    # How long to stop calling search once the breaker trips. Rows still
+    # process; they simply get no domain from search during the pause.
+    search_pause_seconds: float = 600.0
     http_concurrency: int = 8  # simultaneous website fetches (scraping)
 
     # ---- Provider endpoints ----

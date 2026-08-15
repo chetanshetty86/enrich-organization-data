@@ -52,6 +52,12 @@ def parse_args() -> Settings:
     p.add_argument("--workers", type=int, default=s.workers)
     p.add_argument("--geocode-interval", type=float, default=s.geocode_min_interval)
     p.add_argument("--search-interval", type=float, default=s.search_min_interval)
+    p.add_argument(
+        "--search-backend",
+        default=s.search_backend,
+        help="Comma-delimited ddgs engines, or 'auto' for all nine. Defaults to "
+        "the engines observed still answering; 'auto' triggers rate limiting.",
+    )
     p.add_argument("--nominatim", default=s.nominatim_base)
     p.add_argument("--no-scrape", action="store_true")
     p.add_argument("--no-url", action="store_true")
@@ -76,6 +82,7 @@ def parse_args() -> Settings:
     s.workers = a.workers
     s.geocode_min_interval = a.geocode_interval
     s.search_min_interval = a.search_interval
+    s.search_backend = a.search_backend
     s.nominatim_base = a.nominatim
     s.scrape_enabled = not a.no_scrape
     s.fill_url = not a.no_url
