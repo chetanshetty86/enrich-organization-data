@@ -93,3 +93,5 @@ target/
 # Local AI tooling
 autofix.py
 generate_readme.py
+
+*.xlsx
