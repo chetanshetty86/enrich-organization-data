@@ -64,6 +64,13 @@ def parse_args() -> Settings:
     p.add_argument("--no-phone", action="store_true")
     p.add_argument("--export-only", action="store_true")
     p.add_argument(
+        "--export-every",
+        type=int,
+        default=0,
+        help="Also write the workbook every N completed rows, so a long run "
+        "always has an .xlsx on disk. 0 (default) writes only at the end.",
+    )
+    p.add_argument(
         "--llm",
         action="store_true",
         help="Use Azure OpenAI to read an address off pages the rules cannot "
@@ -88,6 +95,7 @@ def parse_args() -> Settings:
     s.fill_url = not a.no_url
     s.fill_phone = not a.no_phone
     s.llm_fallback = a.llm
+    s.export_every = a.export_every  # type: ignore[attr-defined]
     s._export_only = a.export_only  # type: ignore
     return s
 
@@ -155,16 +163,34 @@ def load_rows(s: Settings) -> list[dict[Any, Any]]:
 
 
 def export(s: Settings, store: Store) -> None:
-    """Rebuild the output workbook from the checkpoint DB (source of truth)."""
+    """Rebuild the output workbook from the checkpoint DB (source of truth).
+
+    Safe to call at any time and as often as you like: it reads the checkpoint
+    rather than in-memory state, so a partial run still yields a valid workbook
+    covering every row processed so far.
+    """
     rows: list[dict[Any, Any]] = [data for _, _, data in store.iter_results()]
     if not rows:
-        logger.info("Nothing to export yet.")
+        logger.info("Nothing to export yet -- no rows in the checkpoint.")
         return
     df = pd.DataFrame(rows)
     ordered = ALL_COLUMNS + [c for c in META_COLS if c in df.columns]
     df = df[[c for c in ordered if c in df.columns]]
-    df.to_excel(s.output_path, index=False)
-    logger.info(f"Exported {len(df):,} rows -> {s.output_path}")
+    out = Path(s.output_path).resolve()
+    df.to_excel(out, index=False)
+    status = df["_status"].value_counts().to_dict() if "_status" in df.columns else {}
+    logger.info("=" * 60)
+    logger.info(f"EXCEL WRITTEN: {out}")
+    logger.info(f"  rows    : {len(df):,}")
+    logger.info(f"  columns : {len(df.columns)}")
+    if status:
+        logger.info(
+            "  status  : "
+            + "  ".join(
+                f"{k}={v:,}" for k, v in sorted(status.items(), key=lambda x: -x[1])
+            )
+        )
+    logger.info("=" * 60)
 
 
 async def worker(
@@ -198,6 +224,15 @@ async def worker(
             queue.task_done()
             if counters["done"] % 500 == 0:
                 _progress(counters)
+            # Interim workbook on long runs, so an .xlsx always exists on disk
+            # rather than only at the end. Off unless --export-every is passed.
+            every = getattr(s, "export_every", 0)
+            if every and counters["done"] and counters["done"] % every == 0:
+                store.flush()
+                try:
+                    export(s, store)
+                except Exception:
+                    logger.debug("interim export failed", exc_info=True)
 
 
 def _progress(c: dict[str, int]) -> None:
@@ -256,21 +291,49 @@ async def main_async(s: Settings) -> None:
     except Exception:
         pass  # signals unavailable on some platforms/threads
 
-    for row in todo:
-        if stop.is_set():
-            break
-        await queue.put(row)
-    for _ in workers:
-        await queue.put(None)
-
-    await queue.join()
-    for w in workers:
-        w.cancel()
-    await prov.aclose()
-    store.flush()
-    _progress(counters)
-    export(s, store)
-    store.close()
+    # The workbook is the deliverable, so writing it is a `finally`, not the last
+    # statement of the happy path. Previously any interruption skipped it: the
+    # checkpoint held every processed row but no .xlsx was ever produced, and a
+    # killed process left -wal/-shm files behind with the results stranded.
+    interrupted = False
+    try:
+        for row in todo:
+            if stop.is_set():
+                interrupted = True
+                break
+            await queue.put(row)
+        for _ in workers:
+            await queue.put(None)
+        await queue.join()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        interrupted = True
+        logger.warning("Interrupted -- exporting the rows finished so far.")
+    except Exception:
+        logger.exception("Run failed -- exporting the rows finished so far.")
+        raise
+    finally:
+        for w in workers:
+            w.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        try:
+            await prov.aclose()
+        except Exception:
+            logger.debug("closing providers failed", exc_info=True)
+        store.flush()
+        _progress(counters)
+        try:
+            export(s, store)
+        except Exception:
+            # The checkpoint is the source of truth and is intact, so this is
+            # recoverable without reprocessing a single row.
+            logger.exception(
+                "Export failed. The checkpoint is intact -- rebuild the workbook "
+                "with:  python -m src.run --input %s --export-only",
+                s.input_path,
+            )
+        store.close()
+        if interrupted:
+            logger.info("Re-run the same command to resume from the checkpoint.")
 
 
 def main() -> None:
@@ -278,7 +341,12 @@ def main() -> None:
     s = parse_args()
     if not Path(s.input_path).exists() and not getattr(s, "_export_only", False):
         sys.exit(f"Input not found: {s.input_path}")
-    asyncio.run(main_async(s))
+    try:
+        asyncio.run(main_async(s))
+    except KeyboardInterrupt:
+        # main_async's `finally` has already flushed and exported by this point;
+        # no traceback is useful here.
+        logger.warning("Stopped by user. Workbook written from the checkpoint.")
 
 
 if __name__ == "__main__":

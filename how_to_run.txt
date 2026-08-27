@@ -1,0 +1,6 @@
+
+
+python -m src.run --input 
+"C:\Users\chetan.shetty\OneDrive - Chambers and Partners\Desktop\zoominfo_clean\ZI_Info_Final_data\ZI_Clearbit_DDGS\clean_companies_joined.xlsx"
+
+python -m src.run --input "C:\Users\chetan.shetty\OneDrive - Chambers and Partners\Desktop\Sample_MP_Data.xlsx" --workers 4
