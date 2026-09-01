@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 ```markdown
 # Company Address Completion Pipeline
 
@@ -148,7 +147,3 @@ This test uses deterministic fake providers to verify routing, caching, conflict
 - Support additional input/output formats beyond Excel.
 - Implement distributed processing for very large datasets.
 ```
-=======
-# enrich-organization-data
-The Organization Data Enrichment project
->>>>>>> 8de479f7d89ef0d48d68931db24cf5bb0f1aa9d8
