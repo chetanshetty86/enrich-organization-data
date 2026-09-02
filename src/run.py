@@ -331,6 +331,8 @@ async def main_async(s: Settings) -> None:
                 "with:  python -m src.run --input %s --export-only",
                 s.input_path,
             )
+        sl = prov.search_limiter
+        logger.info("search: calls=%d failures=%d skipped=%d", sl.calls, sl.failures, sl.skipped)
         store.close()
         if interrupted:
             logger.info("Re-run the same command to resume from the checkpoint.")

@@ -105,6 +105,8 @@ class SearchThrottle:
     def failed(self, reason: str = "") -> None:
         """Record a failure and open the breaker once the threshold is hit."""
         self.failures += 1
+        if reason == "empty":
+            return
         self._consecutive_failures += 1
         if self._consecutive_failures >= self.failure_threshold:
             self._paused_until = time.monotonic() + self.pause_seconds
@@ -226,7 +228,7 @@ class Providers:
             return None
         query = f"{company_name} official website {hint}".strip()
         try:
-            results = await asyncio.to_thread(self._ddgs_text, query, 8)
+            results = await asyncio.to_thread(self._ddgs_text, query, 5)
         except Exception as e:
             # 429s and captcha pages surface here. Recording the failure backs
             # the next attempt off rather than knocking again on the same beat.
