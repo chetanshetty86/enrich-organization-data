@@ -93,3 +93,12 @@ target/
 # Local AI tooling
 autofix.py
 generate_readme.py
+
+# SQLite temporary/WAL files
+*.sqlite-shm
+*.sqlite-wal
+
+# Your specific progress database files
+chunk_*.progress.sqlite
+chunk_*.progress.sqlite-shm
+chunk_*.progress.sqlite-wal
