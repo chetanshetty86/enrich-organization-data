@@ -9,20 +9,7 @@ description = "Address enrichment project"
 requires-python = ">=3.11"
 
 [tool.setuptools]
-py-modules = [
-    "__init__",
-    "config",
-    "dq_clean",
-    "dq_selftest",
-    "llm_extract",
-    "matcher",
-    "pipeline",
-    "providers",
-    "run",
-    "scrape",
-    "selftest",
-    "store"
-]
+packages = ["src"]
 
 [tool.ruff]
 line-length = 88

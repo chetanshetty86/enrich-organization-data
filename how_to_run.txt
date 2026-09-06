@@ -4,3 +4,12 @@ python -m src.run --input
 "C:\Users\chetan.shetty\OneDrive - Chambers and Partners\Desktop\zoominfo_clean\ZI_Info_Final_data\ZI_Clearbit_DDGS\clean_companies_joined.xlsx"
 
 python -m src.run --input "C:\Users\chetan.shetty\OneDrive - Chambers and Partners\Desktop\Sample_MP_Data.xlsx" --workers 4
+
+# Stage-2 : Databrics run (Clearbit)
+
+
+# Stage-3
+python select_domain.py "C:/Users/chetan.shetty/OneDrive - Chambers and Partners/Desktop/Org_Data_Enrichment/Stage-2_clearbit/output_combined_chunk_21_88_part2_domain_url.xlsx" --use-llm
+
+Stage-4:
+python fill_address.py "C:/Users/chetan.shetty/OneDrive - Chambers and Partners/Desktop/Org_Data_Enrichment/Stage-3_Comparision_Result_Claude/output_combined_chunk_21_88_part2_domain_url_selected.xlsx"

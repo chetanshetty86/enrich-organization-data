@@ -1,6 +1,6 @@
 import sqlite3
 
-db_path = r"chunk_2.progress.sqlite"
+db_path = r"output_chunk_11_13_domain_url_selected_addr.progress.sqlite"
 
 conn = sqlite3.connect(db_path)
 cur = conn.cursor()
@@ -28,7 +28,6 @@ for (table_name,) in tables:
 conn.close()
 
 # import pandas as pd
-
 # # Files
 # main_file = r"C:\Users\chetan.shetty\OneDrive - Chambers and Partners\Desktop\files\address_filler\data\Final_Output_Chunks\chunk_1_enriched_updated.xlsx"
 # official_file = r"C:\Users\chetan.shetty\OneDrive - Chambers and Partners\Desktop\test.xlsx"
